@@ -247,8 +247,16 @@ def contrast(data, wav_lower, wav_higher, N, ld_law, save=None, graphs=False, R=
     wavelength_m = wav_nm_to_m(wavelength)
     indx_low, indx_high = wav_limits(wavelength_m,wav_lower,wav_higher)
     intensity = intensity_si(file)
-    n = (indx_high - indx_low)/N
-    #print(n, indx_low, indx_high)
+    # CHANGED 2026-10-21: was n = (indx_high - indx_low)/N with an i%round(n) sampling test, which picked
+    # one pixel per "bin" by absolute index (wrong bin count, other pixels ignored, crash if round(n)==0).
+    # Now the range is split into N contiguous pixel bins and I_nu*delta_freq is summed over every pixel.
+    n_pix = indx_high - indx_low + 1  # wav_limits returns nearest pixels, both ends inclusive
+    if n_pix < N:
+        raise ValueError('Fewer pixels ('+str(n_pix)+') in wavelength range than requested bins ('+str(N)+')')
+    # CHANGED 2026-10-21: delta_freq needs pixels i-1 and i+1; at the grid ends [-1] silently wraps or [i+1] overflows
+    if indx_low == 0 or indx_high == len(wavelength_m)-1:
+        raise ValueError('Wavelength range touches the edge of the grid; delta_freq undefined at the first/last pixel')
+    #print(n_pix, indx_low, indx_high)  # CHANGED 2026-10-21: was print(n, ...); n no longer exists
     
     wavs = []
     I0s = []
@@ -257,80 +265,89 @@ def contrast(data, wav_lower, wav_higher, N, ld_law, save=None, graphs=False, R=
     c_bests = []
     d_bests = []
     wavelength_m=list(wavelength_m)
-    for i in range(indx_low,indx_high+1):
-        if i%round(n) == 0:
+    for b in range(0,N):  # CHANGED 2026-10-21: loop over bins, not over pixels with a modulo test
+        # integer division spreads the remainder so bin sizes differ by at most 1 pixel
+        bin_low = indx_low + (b*n_pix)//N
+        bin_high = indx_low + ((b+1)*n_pix)//N - 1  # inclusive
+        
+        # CHANGED 2026-10-21: integrate over all pixels in the bin (was a single pixel times its own width)
+        I = np.zeros(9)
+        for i in range(bin_low,bin_high+1):
+            # midpoint-rule cell width in frequency, (c/lam[i-1] - c/lam[i+1])/2; widths tile with no overlap
             delta_freq = ((-(3e8/(wavelength_m[i+1]))+(3e8/(wavelength_m[i])))/2) + ((-(3e8/(wavelength_m[i]))+(3e8/(wavelength_m[i-1])))/2)
-    
-            I = []
             for j in range(0,9):
-                new = intensity[j][i] * delta_freq
-                I.append(new)
-            I = np.asarray(I)
-    
-            area_total = I #dana question, what does area_total hold? how is it used in ld_fit. Where does it account for the intensity across this entire wavelength range?
-            costheta = np.array([1,0.9,0.8,0.7,0.6,0.5,0.4,0.3,0.2])
-            ster = costheta_to_ster(costheta)
-    
-            if ld_law == 'claret':
-                a_best, b_best, c_best, d_best = ld_fit(ster,area_total,I0=area_total[0],ld_law=ld_law)
+                I[j] = I[j] + intensity[j][i] * delta_freq  # W/m^2/ster (intensity is W/m^2/Hz/ster)
+        
 
-            elif ld_law == 'empty':
-                a_best, b_best = ld_fit(ster,area_total,I0=area_total[0],ld_law=ld_law)
-                a_best = 0
-                b_best = b_best
+        
+        # CHANGED 2026-10-21: reported wavelength is the bin midpoint (was the single sampled pixel)
+        bin_wav_m = (wavelength_m[bin_low] + wavelength_m[bin_high])/2
+        bin_wav_file_nm = (wavelength_file[bin_low] + wavelength_file[bin_high])/2  # rounded file values, for file names only
+        
+        area_total = I #dana question, what does area_total hold? how is it used in ld_fit. Where does it account for the intensity across this entire wavelength range?
+        costheta = np.array([1,0.9,0.8,0.7,0.6,0.5,0.4,0.3,0.2])
+        ster = costheta_to_ster(costheta)
+        
+        if ld_law == 'claret':
+            a_best, b_best, c_best, d_best = ld_fit(ster,area_total,I0=area_total[0],ld_law=ld_law)
+
+        elif ld_law == 'empty':
+            a_best, b_best = ld_fit(ster,area_total,I0=area_total[0],ld_law=ld_law)
+            a_best = 0
+            b_best = b_best
+            
+        else:
+            a_best, b_best = ld_fit(ster,area_total,I0=area_total[0],ld_law=ld_law)
+        
+        wavs.append(bin_wav_m)  # CHANGED 2026-10-21: was wavelength_m[i]
+        I0s.append(area_total[0])
+        a_bests.append(a_best)
+        b_bests.append(b_best)
+        
+        if ld_law == 'claret':
+            c_bests.append(c_best)
+            d_bests.append(d_best)
+
+        if graphs is True:
+            fig, ax = plt.subplots(2, figsize=(15, 15), sharex=True)
+            x = np.linspace(0,np.pi,100000)
+            mu = np.sqrt(1-(x/np.pi))
+            if ld_law == 'claret':
+                y_best = ld(x,a_best,b_best,I0=area_total[0],ld_law=ld_law,c=c_best,d=d_best)
                 
             else:
-                a_best, b_best = ld_fit(ster,area_total,I0=area_total[0],ld_law=ld_law)
-    
-            wavs.append(wavelength_m[i])
-            I0s.append(area_total[0])
-            a_bests.append(a_best)
-            b_bests.append(b_best)
-            
-            if ld_law == 'claret':
-                c_bests.append(c_best)
-                d_bests.append(d_best)
-
-            if graphs is True:
-                fig, ax = plt.subplots(2, figsize=(15, 15), sharex=True)
-                x = np.linspace(0,np.pi,100000)
-                mu = np.sqrt(1-(x/np.pi))
-                if ld_law == 'claret':
-                    y_best = ld(x,a_best,b_best,I0=area_total[0],ld_law=ld_law,c=c_best,d=d_best)
-                    
-                else:
-                    y_best = ld(x,a_best,b_best,I0=area_total[0],ld_law=ld_law)
-                    
-                ax[0].plot(costheta,area_total,'x',label='Input data')
-                ax[0].plot(mu,y_best,'-',label='LD fitted $I_{\\lambda}(\\mu)$')
-                ax[0].set_ylabel('$I_{\\mu}$ (W/$m^{2}$/ster)')
-                ax[0].invert_xaxis()
-                ax[0].legend(loc='upper right')
-
-                mu_val = []
-                y_best_val = []
-                for k in range(0,len(costheta)):
-                    val = []
-                    for j in range(0,len(mu)):
-                        new = abs(mu[j]-costheta[k])
-                        val.append(new)
-                    mu_val.append(mu[val.index(min(val))])
-                    y_best_val.append(y_best[val.index(min(val))])
-                res = np.asarray(area_total) - np.asarray(y_best_val)
-                ax[1].plot(costheta,res,'x')
-                ax[1].set_ylabel('residual (Photons/s/$m^{2}$/ster)')
-                ax[1].set_xlabel('$\\mu$')
-
-                                
-                csv_path = './limb_darkening_laws/'+str(ld_law)+'_profile'+str(save[:4])+str(wavelength_file[i])+'nm'+'.csv' ##DANA EDIT
-                #os.makedirs('./limb_darkening_laws', exist_ok=True)
-                data_to_save = np.column_stack((costheta, area_total))
-                header = 'costheta,area_total'
-                np.savetxt(csv_path, data_to_save, delimiter=',', header=header, comments='') ##DANA EDIT^^
-
+                y_best = ld(x,a_best,b_best,I0=area_total[0],ld_law=ld_law)
                 
-                plt.savefig('./limb_darkening_laws/'+str(ld_law)+'_profile'+str(save[:4])+str(wavelength_file[i])+'nm'+'.png')
-                plt.close()
+            ax[0].plot(costheta,area_total,'x',label='Input data')
+            ax[0].plot(mu,y_best,'-',label='LD fitted $I_{\\lambda}(\\mu)$')
+            ax[0].set_ylabel('$I_{\\mu}$ (W/$m^{2}$/ster)')
+            ax[0].invert_xaxis()
+            ax[0].legend(loc='upper right')
+
+            mu_val = []
+            y_best_val = []
+            for k in range(0,len(costheta)):
+                val = []
+                for j in range(0,len(mu)):
+                    new = abs(mu[j]-costheta[k])
+                    val.append(new)
+                mu_val.append(mu[val.index(min(val))])
+                y_best_val.append(y_best[val.index(min(val))])
+            res = np.asarray(area_total) - np.asarray(y_best_val)
+            ax[1].plot(costheta,res,'x')
+            ax[1].set_ylabel('residual (W/$m^{2}$/ster)')  # CHANGED 2026-10-21: was 'Photons/s/$m^{2}$/ster'; quantity is in W
+            ax[1].set_xlabel('$\\mu$')
+
+                            
+            csv_path = './limb_darkening_laws/'+str(ld_law)+'_profile'+str(save[:4])+str(bin_wav_file_nm)+'nm'+'.csv' ##DANA EDIT  # CHANGED 2026-10-21: wavelength_file[i] -> bin_wav_file_nm
+            #os.makedirs('./limb_darkening_laws', exist_ok=True)
+            data_to_save = np.column_stack((costheta, area_total))
+            header = 'costheta,area_total'
+            np.savetxt(csv_path, data_to_save, delimiter=',', header=header, comments='') ##DANA EDIT^^
+
+            
+            plt.savefig('./limb_darkening_laws/'+str(ld_law)+'_profile'+str(save[:4])+str(bin_wav_file_nm)+'nm'+'.png')  # CHANGED 2026-10-21: wavelength_file[i] -> bin_wav_file_nm
+            plt.close()
 
     if len(wavs) == 0:
         raise RuntimeError(f"Error: No data points were generated for {save}. Check if wav_lower and wav_higher are within the data range, or if N is causing the spacing condition to fail.")
