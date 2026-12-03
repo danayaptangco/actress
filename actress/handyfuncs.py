@@ -940,8 +940,39 @@ def AvgTSpot(Tu, Tp, ratio=[1, 4]):
     return res**0.25
 
 def LDtoLon(mu):
-    
+
     return np.arccos(mu)*180/np.pi
+
+def mu_map(xsize, pad=0):
+    """
+    mu = cos(theta) for every pixel of an xsize-pixel disk image, NaN off the disk.
+
+    Uses the same pixel grid as Simulator.intensitymasks (np.linspace(-1, 1, xsize)), so it
+    lines up with images from stellarmodel / rotate_lc. pad adds that many off-disk pixels
+    on each side, as stellarmodel(pad=...) does.
+    """
+    x = np.linspace(-1, 1, xsize)
+    xx, yy = np.meshgrid(x, x)
+    r2 = xx**2 + yy**2
+    mu = np.full(r2.shape, np.nan)
+    mu[r2 <= 1] = np.sqrt(1 - r2[r2 <= 1])
+    if pad > 0:
+        mu = np.pad(mu, pad, constant_values=np.nan)
+    return mu
+
+def mu_histogram(xsize, pad=0, bins=20, mask=None):
+    """
+    Number of disk pixels in each mu bin for an xsize-pixel disk image.
+
+    mask : optional boolean array, same shape as the image (e.g. disk > 0, or a feature
+           mask); only pixels that are on the disk AND in the mask are counted.
+    Returns (counts, bin_edges), as np.histogram.
+    """
+    mu = mu_map(xsize, pad=pad)
+    on_disk = np.isfinite(mu)
+    if mask is not None:
+        on_disk &= mask
+    return np.histogram(mu[on_disk], bins=bins, range=(0, 1))
 
 def Qradrat(r, Q):
     return r * np.sqrt(Q+1)
