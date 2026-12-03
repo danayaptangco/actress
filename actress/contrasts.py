@@ -195,10 +195,10 @@ def validate_inputs(fac_file, phot_file, wav_lower, wav_higher, graphs=False):
         raise ValueError(f"Wavelengths in column 1 do not exactly match! First mismatch found at index {mismatch_idx}: {fac_data[mismatch_idx, 0]} vs {phot_data[mismatch_idx, 0]}")
     
 
-def validate_outputs(fac_out_file, phot_out_file, graphs = False):
+def validate_outputs(fac_out_file, phot_out_file, graphs = False, ld_law = 'power2'):
     # Using pandas to seamlessly handle identical data arrays regardless of header comments
-    fac_out = pd.read_csv(fac_out_file, sep=r'\s+', comment='#').values
-    phot_out = pd.read_csv(phot_out_file, sep=r'\s+', comment='#').values
+    fac_out = pd.read_csv(fac_out_file, sep=r'\s+', comment='#', header=None).values
+    phot_out = pd.read_csv(phot_out_file, sep=r'\s+', comment='#', header=None).values
 
     if fac_out.shape[0] != phot_out.shape[0]:
         raise ValueError(f"Output lengths do not match: {fac_out_file} has {fac_out.shape[0]} rows, {phot_out_file} has {phot_out.shape[0]} rows.")
@@ -217,9 +217,18 @@ def validate_outputs(fac_out_file, phot_out_file, graphs = False):
 
         contrast = ( fac_intensity - phot_intensity ) / phot_intensity
 
-        plt.figure(figsize=(12, 5))
-        
-        plt.subplot(1, 2, 1)
+        # I_fac(mu) / I_phot(mu) from the fitted laws, on a mu x wavelength grid.
+        # The law is not stored in the output files, so it has to match the one passed to contrast().
+        mu_grid = np.linspace(0.01, 1, 200)   # mu = 0 is inf for power2 fits with b < 0
+        ster_grid = costheta_to_ster(mu_grid)
+        def ld_grid(out):
+            extra = {'c': out[:, 4:5], 'd': out[:, 5:6]} if ld_law == 'claret' else {}
+            return ld(ster_grid[None, :], out[:, 2:3], out[:, 3:4], I0=out[:, 1:2], ld_law=ld_law, **extra)
+        ld_ratio = ld_grid(fac_out) / ld_grid(phot_out)   # (n_wavelength, n_mu)
+
+        plt.figure(figsize=(18, 5))
+
+        plt.subplot(1, 3, 1)
         plt.plot(wavelength, fac_intensity, label='Faculae Disk Center', alpha=0.7)
         plt.plot(wavelength, phot_intensity, label='Photosphere Disk Center', alpha=0.7)
         plt.xlabel('Wavelength')
@@ -228,13 +237,22 @@ def validate_outputs(fac_out_file, phot_out_file, graphs = False):
         plt.legend()
         plt.grid(True)
         
-        plt.subplot(1, 2, 2)
+        plt.subplot(1, 3, 2)
         plt.plot(wavelength, contrast)
         plt.xlabel('Wavelength')
         plt.ylabel('Contrast')
         plt.title('Contrast')
         plt.grid(True)
-        
+
+        plt.subplot(1, 3, 3)
+        # colour limits from the 1st-99th percentiles so a single bad fit does not wash out the map
+        vmin, vmax = np.nanpercentile(ld_ratio, [1, 99])
+        plt.pcolormesh(mu_grid, wavelength, ld_ratio, shading='auto', cmap='viridis', vmin=vmin, vmax=vmax)
+        plt.colorbar(label=r'$I_{fac}(\mu)\ /\ I_{phot}(\mu)$')
+        plt.xlabel(r'$\mu$')
+        plt.ylabel('Wavelength')
+        plt.title(f'Faculae / photosphere {ld_law} law')
+
         plt.tight_layout()
         plt.show()
 
